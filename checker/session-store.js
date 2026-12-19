@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Steam session the Free Game Claimer app sends (POST /api/steam-session), kept in
+// The Steam session the Free Game Claimer app sends (POST /api/steam-session), or the one the
+// checker made itself from its Steam sign-in (steam-signin.js), kept in
 // DATA_DIR/steam-session.json, readable by this user only, apart from state.json. And the
 // app's key check: CLAIMER_APP_KEY in Homedroid, sent by the app as a Bearer token.
 
@@ -16,17 +17,18 @@ const MIN_KEY = 16;
 function loadReceived(dataDir) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(dataDir, FILE), 'utf8'));
-    return j && typeof j.value === 'string' ? { value: j.value, receivedAt: j.receivedAt || null } : null;
+    return j && typeof j.value === 'string' ? { value: j.value, receivedAt: j.receivedAt || null, origin: j.origin === 'signin' ? 'signin' : 'app' } : null;
   } catch {
     return null;
   }
 }
 
-function saveReceived(dataDir, value, now = new Date()) {
+// origin: 'app' (sent by the app) or 'signin' (made by the checker from its Steam sign-in).
+function saveReceived(dataDir, value, now = new Date(), origin = 'app') {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = path.join(dataDir, FILE);
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ value, receivedAt: now.toISOString() }), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ value, receivedAt: now.toISOString(), origin }), { mode: 0o600 });
   fs.renameSync(tmp, file);
   fs.chmodSync(file, 0o600);
 }
@@ -47,12 +49,12 @@ function forgetReceived(dataDir) {
 function pickSession(envValue, received, now = Date.now()) {
   const options = [];
   if (envValue && String(envValue).trim()) options.push({ value: String(envValue), source: 'setting', receivedAt: null });
-  if (received && received.value) options.push({ value: received.value, source: 'app', receivedAt: received.receivedAt });
+  if (received && received.value) options.push({ value: received.value, source: received.origin || 'app', receivedAt: received.receivedAt });
   if (!options.length) return { value: '', source: null, receivedAt: null };
   const score = (o) => {
     const s = readSession(o.value);
     if (s.error || s.off) return -2;
-    if (!s.expiresAt) return Number.MAX_SAFE_INTEGER - (o.source === 'app' ? 0 : 1);
+    if (!s.expiresAt) return Number.MAX_SAFE_INTEGER - (o.source === 'setting' ? 1 : 0);
     const exp = Date.parse(s.expiresAt);
     return exp <= now ? -1 : exp;
   };

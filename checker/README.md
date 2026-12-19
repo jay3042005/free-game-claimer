@@ -83,9 +83,44 @@ The status page has a **Steam auto-claim** section with when the session runs ou
 happened to each game. If you set a notification variable, you also get a message for each
 game added, and one when the session stops working.
 
-There are two ways to give the checker your Steam session. The easier one is the Android app's
-**Send to Homedroid** button. The other is copying it by hand into `STEAM_LOGIN_SECURE`. If both
-are there, the checker uses whichever runs out later.
+There are three ways to give the checker a Steam session. The one that needs no app and no
+copying is the **Steam sign-in** by QR code on the checker's own page: after that the checker
+makes its own sessions for months. The others are the Android app's **Send to Homedroid**
+button, and copying a session by hand into `STEAM_LOGIN_SECURE`. If more than one is there, the
+checker uses whichever runs out later.
+
+### Sign in once by QR code (no app needed afterwards)
+
+You need `CLAIMER_APP_KEY` set (see the next section, step 1) and the official Steam mobile app,
+signed in to your account, on a phone.
+
+1. Open the checker's page on any device, ideally not the phone with the Steam app on it.
+2. Under **Steam sign-in**, type your `CLAIMER_APP_KEY` and tap **Show QR code**.
+3. In the Steam app, go to **Steam Guard** and use its QR scanner on the code, then approve the
+   sign-in. (If the page is open on the phone that has the Steam app, tap **open it in the
+   Steam app** instead.)
+4. The page says **Signed in by QR code** and when the sign-in runs out (about 200 days). The
+   checker runs a check straight away.
+
+What happens after that: Steam's web sessions last about a day. Whenever the one the checker has
+has less than 3 hours left, the checker asks Steam (`api.steampowered.com`, the way the Steam
+mobile app does) for a fresh one from its sign-in, and Steam may extend the sign-in itself while
+doing so. Nothing has to be sent or copied, and the Android app's background refresh can be
+turned off.
+
+- The sign-in is kept in the data folder as `steam-signin.json`, readable only by the checker.
+  It is never written to the log, the page, the JSON, the RSS feed, notifications or
+  `state.json`, and only goes to `api.steampowered.com`.
+- It is stronger than a one-day session: anyone who copies that file can use your Steam account
+  until it runs out. To end it, tap **Remove sign-in** on the page, or in Steam open **Account
+  details > Manage Steam Guard > Deauthorize all other devices** (that signs out everything,
+  the Steam app included).
+- If Steam ends the sign-in (for example after a password change or "Deauthorize all other
+  devices"), the checker deletes it, the page shows a red note and you get one notification.
+  Scan a new QR code to start again. If Steam is only unreachable, it tries again next check.
+- The page's buttons call `GET`, `POST` and `DELETE` on `/api/steam-signin` with
+  `Authorization: Bearer <CLAIMER_APP_KEY>`. Without the key that address doesn't exist, and
+  wrong keys lock it for 15 minutes like the app's address.
 
 ### Send it from the Android app (easier)
 
@@ -144,11 +179,13 @@ Guard > Deauthorize all other devices**, which ends every session, this one incl
 Steam sessions don't last forever: the page shows the date from the session itself, and Steam can
 also end one early (when you sign out, change your password or deauthorize devices). When that
 happens, auto-claim stops by itself, the page shows a red note, and a notification goes out once
-if you set one up. Nothing else breaks: the checker keeps listing free games. Sign in to Steam
-again in the app and tap **Send Steam session**, or copy a new value the same way and replace
-`STEAM_LOGIN_SECURE` in Homedroid, then redeploy.
+if you set one up. Nothing else breaks: the checker keeps listing free games. With the QR
+sign-in, the checker makes a new session by itself and none of this comes up until the sign-in
+itself ends. Otherwise sign in to Steam again in the app and tap **Send Steam session**, or copy
+a new value the same way and replace `STEAM_LOGIN_SECURE` in Homedroid, then redeploy.
 
-To turn auto-claim off, delete `STEAM_LOGIN_SECURE` (or leave it empty) and redeploy.
+To turn auto-claim off, tap **Remove sign-in** on the page, **Remove from Homedroid** in the app,
+delete `STEAM_LOGIN_SECURE` (or leave it empty) and redeploy.
 
 ## Run it
 

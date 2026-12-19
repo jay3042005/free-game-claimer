@@ -4,7 +4,9 @@
 // schedule, remembers what it has seen, and shows (and optionally notifies) the new ones.
 // With a Steam session (STEAM_LOGIN_SECURE, or sent by the Free Game Claimer app to
 // POST /api/steam-session with CLAIMER_APP_KEY), it also adds each free-to-keep Steam game
-// to that account (steam-claim.js). Otherwise it never signs in and never claims anything.
+// to that account (steam-claim.js). With a Steam sign-in made by scanning the QR code on its
+// page with the Steam mobile app (steam-signin.js), it makes those sessions itself.
+// Otherwise it never signs in and never claims anything.
 
 'use strict';
 
@@ -16,7 +18,8 @@ const { loadState, saveState, applyCheck, nextCheckDelay } = require('./checker'
 const { notify } = require('./notify');
 const { runSteamClaims, readSession } = require('./steam-claim');
 const { loadReceived, saveReceived, forgetReceived, pickSession, keyMatches, lockout, MIN_KEY } = require('./session-store');
-const { renderPage, renderFeed } = require('./page');
+const { renderPage, renderFeed, SIGNIN_JS } = require('./page');
+const { qrSignin, loadSignin, saveSignin, forgetSignin, signinSummary, generateAccessToken, cookieFor, RENEW_BEFORE_MS } = require('./steam-signin');
 
 const env = process.env;
 const PORT = parseInt(env.PORT || '8790', 10);
@@ -51,6 +54,48 @@ function log(msg) {
   console.log(`${new Date().toISOString()} ${msg}`);
 }
 
+// The Steam sign-in by QR code. Its refresh token stays in DATA_DIR/steam-signin.json.
+const signin = qrSignin({
+  log,
+  onDone: async ({ refreshToken, accessToken, steamId }) => {
+    const at = new Date();
+    saveSignin(DATA_DIR, { refreshToken, steamId, signedInAt: at.toISOString(), renewedAt: null });
+    state.steamSignin = { status: 'ok', at: at.toISOString() };
+    if (accessToken) saveReceived(DATA_DIR, cookieFor(steamId, accessToken), at, 'signin');
+    setImmediate(() => check('steam sign-in').catch((e) => log(`check crashed: ${e.stack || e}`)));
+  },
+});
+
+/** Makes a fresh Steam session from the sign-in when the one in use is about to run out. */
+async function renewFromSignin(toSend) {
+  const saved = loadSignin(DATA_DIR);
+  if (!saved || !STORES.includes('steam')) return;
+  const chosen = steamSession();
+  const s = readSession(chosen.value);
+  const left = s.expiresAt ? Date.parse(s.expiresAt) - Date.now() : 0;
+  const last = state.steamClaim && state.steamClaim.session;
+  const turnedAway = last && last.status === 'signed-out';
+  if (chosen.value && !s.error && !s.off && left > RENEW_BEFORE_MS && !turnedAway) return;
+  const at = new Date().toISOString();
+  try {
+    const r = await generateAccessToken(saved.refreshToken);
+    saveSignin(DATA_DIR, { ...saved, refreshToken: r.refreshToken || saved.refreshToken, renewedAt: at });
+    saveReceived(DATA_DIR, cookieFor(r.steamId, r.accessToken), new Date(at), 'signin');
+    state.steamSignin = { status: 'ok', at };
+    log(`steam sign-in: made a fresh Steam session${r.refreshToken ? ' and Steam extended the sign-in' : ''}`);
+  } catch (err) {
+    if (err.transient) {
+      state.steamSignin = { status: 'retrying', at, message: err.message };
+      log(`steam sign-in: couldn't make a fresh session, will try next check: ${err.message}`);
+    } else {
+      forgetSignin(DATA_DIR);
+      state.steamSignin = { status: 'ended', at, message: err.message };
+      log(`steam sign-in: Steam ended it: ${err.message}`);
+      toSend.push({ type: 'steam-session', at, game: null, message: "Steam ended the checker's Steam sign-in. Scan the QR code on the checker's page again to keep Steam auto-claim going." });
+    }
+  }
+}
+
 async function check(reason) {
   if (running) return running;
   running = (async () => {
@@ -68,6 +113,11 @@ async function check(reason) {
     }
     const toSend = events.filter((e) => !e.firstRun || NOTIFY_FIRST_RUN);
     for (const e of events) log(`${e.firstRun ? 'first run, noted' : 'new'}: ${e.type} ${e.game.store} ${e.game.title}`);
+    try {
+      await renewFromSignin(toSend);
+    } catch (err) {
+      log(`steam sign-in renewal failed: ${err.message}`);
+    }
     try {
       const chosen = steamSession();
       const notices = await runSteamClaims(state, { value: chosen.value, source: chosen.source, receivedAt: chosen.receivedAt });
@@ -143,23 +193,59 @@ function readBody(req, limit = 8192) {
 
 const json = (res, status, obj) => send(res, status, 'application/json', JSON.stringify(obj));
 
-/** POST (save) or DELETE (forget) the Steam session the app sends. Needs CLAIMER_APP_KEY. */
-async function steamSessionEndpoint(req, res) {
+/** Checks CLAIMER_APP_KEY. Answers and returns false when the request can't go on. */
+function authorized(req, res, what) {
   const ok = keyMatches(APP_KEY, req.headers.authorization);
   if (ok === 'off') {
     req.resume();
-    return json(res, 404, { error: 'The app can\'t send sessions here: set CLAIMER_APP_KEY in Homedroid first' });
+    json(res, 404, { error: 'Set CLAIMER_APP_KEY in Homedroid first' });
+    return false;
   }
   if (keyLock.locked()) {
     req.resume();
-    return json(res, 429, { error: 'Too many wrong keys. Try again in 15 minutes' });
+    json(res, 429, { error: 'Too many wrong keys. Try again in 15 minutes' });
+    return false;
   }
   if (!ok) {
     req.resume();
     keyLock.fail();
-    log('steam session: a request with a wrong app key was turned away');
-    return json(res, 401, { error: 'Wrong app key' });
+    log(`${what}: a request with a wrong app key was turned away`);
+    json(res, 401, { error: 'Wrong key' });
+    return false;
   }
+  return true;
+}
+
+/** The Steam sign-in by QR code: GET its status, POST to show a QR code, DELETE to remove it. */
+async function steamSigninEndpoint(req, res) {
+  if (!authorized(req, res, 'steam sign-in')) return;
+  req.resume();
+  const summary = () => ({ signedIn: signinSummary(loadSignin(DATA_DIR)), renewal: state.steamSignin || null });
+  if (!STORES.includes('steam')) return json(res, 409, { error: 'STORES leaves out steam' });
+  if (req.method === 'POST') {
+    try {
+      return json(res, 200, { ...(await signin.start()), ...summary() });
+    } catch (err) {
+      log(`steam sign-in: couldn't start: ${err.message}`);
+      return json(res, 502, { error: `Steam didn't give a QR code: ${err.message}`, ...summary() });
+    }
+  }
+  if (req.method === 'DELETE') {
+    signin.cancel();
+    const had = forgetSignin(DATA_DIR);
+    const r = loadReceived(DATA_DIR);
+    if (r && r.origin === 'signin') forgetReceived(DATA_DIR);
+    state.steamSignin = null;
+    log(`steam sign-in: removed${had ? '' : ' (there was none)'}`);
+    setImmediate(() => check('sign-in removed').catch((e) => log(`check crashed: ${e.stack || e}`)));
+    return json(res, 200, { ok: true, removed: had, ...summary() });
+  }
+  return json(res, 200, { ...signin.status(), ...summary() });
+}
+
+/** POST (save) or DELETE (forget) the Steam session the app sends. Needs CLAIMER_APP_KEY. */
+async function steamSessionEndpoint(req, res) {
+  if (!authorized(req, res, 'steam session')) return;
   if (req.method === 'DELETE') {
     req.resume();
     const had = forgetReceived(DATA_DIR);
@@ -196,9 +282,15 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname.replace(/\/+$/, '') || '/';
   try {
     if (req.method === 'GET' && p === '/') {
-      return send(res, 200, 'text/html; charset=utf-8', renderPage(state, { nextCheck }), {
-        'Content-Security-Policy': "default-src 'none'; img-src https: http:; style-src 'unsafe-inline'; form-action 'self'",
+      return send(res, 200, 'text/html; charset=utf-8', renderPage(state, { nextCheck, signin: signinSummary(loadSignin(DATA_DIR)), keySet: APP_KEY.length >= MIN_KEY, steamOn: STORES.includes('steam') }), {
+        'Content-Security-Policy': "default-src 'none'; img-src https: http:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'",
       });
+    }
+    if (req.method === 'GET' && p === '/signin.js') {
+      return send(res, 200, 'text/javascript; charset=utf-8', SIGNIN_JS);
+    }
+    if (['GET', 'POST', 'DELETE'].includes(req.method) && p === '/api/steam-signin') {
+      return await steamSigninEndpoint(req, res);
     }
     if (req.method === 'GET' && p === '/api/games') {
       return send(res, 200, 'application/json', JSON.stringify({
@@ -246,7 +338,7 @@ const server = http.createServer(async (req, res) => {
 if (APP_KEY && APP_KEY.length < MIN_KEY) console.log(`CLAIMER_APP_KEY is shorter than ${MIN_KEY} characters, so the app can't send sessions`);
 
 server.listen(PORT, HOST, () => {
-  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}, Steam auto-claim ${steamSession().value ? 'on' : 'off'}, app sessions ${APP_KEY.length >= MIN_KEY ? 'accepted' : 'off'}`);
+  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}, Steam auto-claim ${steamSession().value ? 'on' : 'off'}, Steam sign-in ${loadSignin(DATA_DIR) ? 'saved' : 'none'}, app sessions ${APP_KEY.length >= MIN_KEY ? 'accepted' : 'off'}`);
   check('startup').catch((e) => log(`check crashed: ${e.stack || e}`));
 });
 
