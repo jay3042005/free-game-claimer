@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../models/free_game.dart';
 import '../services/app_state.dart';
+import '../services/background_refresh.dart';
 import '../services/homedroid.dart';
 import '../services/web_session.dart';
 import 'claim_screen.dart';
@@ -30,7 +31,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0;
 
   AppState get app => widget.app;
@@ -38,7 +39,19 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _startup());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) app.reloadShared();
   }
 
   Future<void> _startup() async {
@@ -206,6 +219,35 @@ class _HomeScreenState extends State<HomeScreen> {
                   : 'Send your Steam session from this app to the free-games checker, so it can add free Steam games '
                       'while your phone is off. Set CLAIMER_APP_KEY in Homedroid first, then type the address and key here.',
               style: Theme.of(context).textTheme.bodySmall,
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep it fresh in the background'),
+              subtitle: Text(
+                app.steamRefreshHours == 0
+                    ? 'Steam\'s session lasts about a day. The app can renew it and send it on while closed.'
+                    : app.steamRefreshAt == null
+                        ? 'Renews your Steam session and sends it to Homedroid, even when the app is closed'
+                        : 'Last run ${_time(app.steamRefreshAt!)}: ${app.steamRefreshResult}',
+                style: app.steamRefreshProblem && app.steamRefreshHours > 0
+                    ? TextStyle(color: Theme.of(context).colorScheme.error)
+                    : null,
+              ),
+              trailing: DropdownButton<int>(
+                value: refreshChoices.contains(app.steamRefreshHours) ? app.steamRefreshHours : 0,
+                onChanged: app.homedroidSet && signedIn
+                    ? (v) async {
+                        await app.setRefreshHours(v ?? 0);
+                        if ((v ?? 0) > 0) {
+                          _say('Your Steam session will refresh every $v hours while your phone is online');
+                        }
+                      }
+                    : null,
+                items: [
+                  for (final h in refreshChoices)
+                    DropdownMenuItem(value: h, child: Text(h == 0 ? 'Off' : 'Every $h h')),
+                ],
+              ),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

@@ -8,12 +8,15 @@
 // any later version. See LICENSE.
 
 import 'package:flutter/material.dart';
+import 'package:workmanager/workmanager.dart';
 
 import 'screens/home_screen.dart';
 import 'services/app_state.dart';
+import 'services/background_refresh.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Workmanager().initialize(refreshDispatcher);
   final app = AppState();
   await app.load();
   runApp(ClaimerApp(app: app));

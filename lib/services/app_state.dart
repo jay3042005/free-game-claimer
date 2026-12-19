@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/free_game.dart';
 import '../stores/epic.dart';
 import '../stores/steam.dart';
+import 'background_refresh.dart';
 import 'homedroid.dart';
 import 'web_session.dart';
 
@@ -45,6 +46,12 @@ class AppState extends ChangeNotifier {
   DateTime? steamSentAt;
   bool sending = false;
 
+  /// Background refresh of the Steam session on Homedroid (background_refresh.dart).
+  int steamRefreshHours = 0;
+  DateTime? steamRefreshAt;
+  String steamRefreshResult = '';
+  bool steamRefreshProblem = false;
+
   /// Keys (FreeGame.key) of games a claim confirmed as on the account.
   Set<String> claimedKeys = {};
 
@@ -58,7 +65,7 @@ class AppState extends ChangeNotifier {
     homedroidAddress = _prefs.getString('homedroidAddress') ?? '';
     homedroidKey = _prefs.getString('homedroidKey') ?? '';
     sendSteamOnOpen = _prefs.getBool('sendSteamOnOpen') ?? false;
-    steamSentAt = DateTime.tryParse(_prefs.getString('steamSentAt') ?? '');
+    _readShared();
     final savedGames = _prefs.getString('games');
     if (savedGames != null) {
       games = (jsonDecode(savedGames) as List).map((g) => FreeGame.fromJson(Map<String, dynamic>.from(g))).toList();
@@ -72,6 +79,32 @@ class AppState extends ChangeNotifier {
       final v = _prefs.getString('loggedIn_${s.name}');
       loggedIn[s] = v == null ? null : v == 'true';
     }
+    notifyListeners();
+  }
+
+  /// Values the background refresh also writes, read again from storage.
+  void _readShared() {
+    steamSentAt = DateTime.tryParse(_prefs.getString('steamSentAt') ?? '');
+    steamRefreshHours = _prefs.getInt('steamRefreshHours') ?? 0;
+    steamRefreshAt = DateTime.tryParse(_prefs.getString('steamRefreshAt') ?? '');
+    steamRefreshResult = _prefs.getString('steamRefreshResult') ?? '';
+    steamRefreshProblem = _prefs.getBool('steamRefreshProblem') ?? false;
+  }
+
+  /// Picks up what the background refresh did while the app was closed.
+  Future<void> reloadShared() async {
+    await _prefs.reload();
+    _readShared();
+    notifyListeners();
+  }
+
+  Future<void> setRefreshHours(int hours) async {
+    steamRefreshHours = hours;
+    await _prefs.setInt('steamRefreshHours', hours);
+    await scheduleRefresh(hours);
+    addLog(hours == 0
+        ? 'Stopped refreshing your Steam session for Homedroid'
+        : 'Your Steam session for Homedroid now refreshes every $hours hours');
     notifyListeners();
   }
 
@@ -205,6 +238,7 @@ class AppState extends ChangeNotifier {
     final session = await readSteamSession();
     if (session == null) return const SendResult(false, 'Sign in to Steam in this app first');
     final fp = fingerprint(session);
+    await _prefs.reload();
     if (onlyIfChanged && fp == _prefs.getString('steamSentFingerprint')) {
       return const SendResult(true, 'Homedroid already has this Steam session');
     }
@@ -231,6 +265,8 @@ class AppState extends ChangeNotifier {
     final r = await removeSteamSession(homedroidAddress, homedroidKey);
     if (r.ok) {
       steamSentAt = null;
+      // Otherwise the background refresh would send it straight back.
+      if (steamRefreshHours > 0) await setRefreshHours(0);
       await _prefs.remove('steamSentFingerprint');
       await _prefs.remove('steamSentAt');
     }

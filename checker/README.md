@@ -98,8 +98,10 @@ are there, the checker uses whichever runs out later.
    same key you put in `CLAIMER_APP_KEY`.
 4. Tap **Send Steam session**. The checker saves it in its data folder (readable only by the
    checker), runs a check straight away and the status page shows **sent from the app**.
-5. Optional: turn on **Send it again when it changes**, so the app sends the new session
-   whenever you open it after signing in to Steam again.
+5. Optional: set **Keep it fresh in the background** to every 3, 6 or 12 hours. Steam's
+   session lasts about a day; the app renews it from its own Steam sign-in while closed and
+   sends the new one here, so auto-claim keeps going for as long as the app stays signed in
+   to Steam. **Send it again when it changes** does the same whenever you open the app.
 
 **Remove from Homedroid** deletes the saved session from the checker. Plain `http://` is only
 allowed to home-network addresses; anywhere else the app needs `https://`. The address the app

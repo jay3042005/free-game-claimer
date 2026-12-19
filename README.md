@@ -41,6 +41,14 @@ own phone, and is not published to any app store.
 - **Send Steam session to Homedroid**: posts the Steam session to the
   [checker](checker/README.md#send-it-from-the-android-app-easier), protected by the key in
   its `CLAIMER_APP_KEY` setting, so the checker can claim free Steam games by itself.
+- **Keep it fresh in the background** (every 3, 6 or 12 hours): Steam's store
+  session lasts about a day. On that schedule, while the phone is online, the
+  app opens Steam's store in a hidden WebView so Steam renews the session from
+  the app's sign-in, then sends the new one to the checker. It only opens
+  `login.steampowered.com/jwt/refresh` and `store.steampowered.com`, never
+  signs in or types anything, and the result shows on the Homedroid card. If
+  Steam signs the app out, it stops and says so: sign in again in the app.
+  Android decides the exact time a run happens, and battery savers can delay it.
 - Log of what happened, kept on the phone.
 
 ### Ported from the extension
@@ -87,7 +95,8 @@ build with Android Gradle Plugin 9, which new Flutter projects use.
 
 ### Background claiming
 
-Not in this version. Android lets an app run work in the background at most
+The one thing the app does in the background is keep the Steam session on
+Homedroid fresh (below). Claiming itself isn't in the background. Android lets an app run work in the background at most
 every 15 minutes (WorkManager), and only without a screen, so a captcha or an
 age check Epic shows mid-claim couldn't be passed and the claim would fail.
 "Claim when the app opens" covers it: open the app once a week, after Epic
