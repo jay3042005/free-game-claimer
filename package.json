@@ -1,0 +1,15 @@
+{
+  "name": "free-game-checker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless checker for new free Epic Games and Steam games (the server half of Free Game Claimer). No dependencies.",
+  "license": "GPL-3.0-or-later",
+  "main": "checker/server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node checker/server.js",
+    "test": "node --test checker/test/*.test.js"
+  }
+}

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Optional notifications. Nothing is sent unless one of these is set:
+//   NTFY_URL            an ntfy topic URL (ntfy.sh or your own ntfy server)
+//   DISCORD_WEBHOOK_URL a Discord channel webhook
+//   WEBHOOK_URL         any URL that takes a JSON POST of the new games
+
+'use strict';
+
+const STORE = { epic: 'Epic Games', steam: 'Steam' };
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString('en-US', {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: process.env.TZ || 'UTC', timeZoneName: 'short',
+  });
+}
+
+function line(e) {
+  const g = e.game;
+  if (e.type === 'upcoming') {
+    return `Coming free on ${STORE[g.store]}: ${g.title}${g.startDate ? ` (from ${fmtDate(g.startDate)})` : ''}`;
+  }
+  return `Free now on ${STORE[g.store]}: ${g.title}${g.endDate ? ` (until ${fmtDate(g.endDate)})` : ''}`;
+}
+
+async function post(url, body, headers) {
+  const res = await fetch(url, { method: 'POST', body, headers, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+/** Sends [events] to every channel that's configured; returns the errors, if any. */
+async function notify(events, env = process.env) {
+  if (!events.length) return [];
+  const errors = [];
+  const text = events.map(line).join('\n');
+  const jobs = [];
+  if (env.NTFY_URL) {
+    for (const e of events) {
+      jobs.push(['ntfy', post(env.NTFY_URL, line(e), {
+        Title: e.type === 'upcoming' ? 'Free game coming' : 'New free game',
+        Tags: 'video_game',
+        Click: e.game.link,
+        ...(e.game.img ? { Attach: e.game.img } : {}),
+      })]);
+    }
+  }
+  if (env.DISCORD_WEBHOOK_URL) {
+    const content = events.map((e) => `${line(e)}\n<${e.game.link}>`).join('\n').slice(0, 1900);
+    jobs.push(['discord', post(env.DISCORD_WEBHOOK_URL, JSON.stringify({ content }), { 'Content-Type': 'application/json' })]);
+  }
+  if (env.WEBHOOK_URL) {
+    jobs.push(['webhook', post(env.WEBHOOK_URL, JSON.stringify({ text, events }), { 'Content-Type': 'application/json' })]);
+  }
+  const results = await Promise.allSettled(jobs.map(([, job]) => job));
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') errors.push(`${jobs[i][0]}: ${r.reason && r.reason.message}`);
+  });
+  return errors;
+}
+
+module.exports = { notify, line, fmtDate };

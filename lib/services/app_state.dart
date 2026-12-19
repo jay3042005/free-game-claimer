@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/free_game.dart';
+import '../stores/epic.dart';
+import '../stores/steam.dart';
+import 'web_session.dart';
+
+class LogEntry {
+  final DateTime at;
+  final String text;
+  final bool problem;
+  LogEntry(this.at, this.text, {this.problem = false});
+
+  Map<String, dynamic> toJson() => {'at': at.toIso8601String(), 'text': text, 'problem': problem};
+  factory LogEntry.fromJson(Map<String, dynamic> j) =>
+      LogEntry(DateTime.tryParse(j['at'] as String? ?? '') ?? DateTime.now(), j['text'] as String? ?? '',
+          problem: j['problem'] as bool? ?? false);
+}
+
+class AppState extends ChangeNotifier {
+  late SharedPreferences _prefs;
+
+  List<FreeGame> games = [];
+  final Map<Store, bool?> loggedIn = {Store.epic: null, Store.steam: null};
+  final List<LogEntry> log = [];
+  bool refreshing = false;
+  DateTime? lastChecked;
+
+  bool claimEpic = true;
+  bool claimEpicAndroid = true;
+  bool claimSteam = true;
+  bool claimOnOpen = false;
+
+  /// Keys (FreeGame.key) of games a claim confirmed as on the account.
+  Set<String> claimedKeys = {};
+
+  Future<void> load() async {
+    _prefs = await SharedPreferences.getInstance();
+    claimEpic = _prefs.getBool('claimEpic') ?? true;
+    claimEpicAndroid = _prefs.getBool('claimEpicAndroid') ?? true;
+    claimSteam = _prefs.getBool('claimSteam') ?? true;
+    claimOnOpen = _prefs.getBool('claimOnOpen') ?? false;
+    claimedKeys = (_prefs.getStringList('claimedKeys') ?? []).toSet();
+    final savedGames = _prefs.getString('games');
+    if (savedGames != null) {
+      games = (jsonDecode(savedGames) as List).map((g) => FreeGame.fromJson(Map<String, dynamic>.from(g))).toList();
+    }
+    final savedLog = _prefs.getString('log');
+    if (savedLog != null) {
+      log.addAll((jsonDecode(savedLog) as List).map((e) => LogEntry.fromJson(Map<String, dynamic>.from(e))));
+    }
+    lastChecked = DateTime.tryParse(_prefs.getString('lastChecked') ?? '');
+    for (final s in Store.values) {
+      final v = _prefs.getString('loggedIn_${s.name}');
+      loggedIn[s] = v == null ? null : v == 'true';
+    }
+    notifyListeners();
+  }
+
+  bool isEnabled(Store s) => s == Store.epic ? claimEpic : claimSteam;
+
+  Future<void> setSetting(String key, bool value) async {
+    switch (key) {
+      case 'claimEpic':
+        claimEpic = value;
+      case 'claimEpicAndroid':
+        claimEpicAndroid = value;
+      case 'claimSteam':
+        claimSteam = value;
+      case 'claimOnOpen':
+        claimOnOpen = value;
+    }
+    await _prefs.setBool(key, value);
+    notifyListeners();
+  }
+
+  void addLog(String text, {bool problem = false}) {
+    log.insert(0, LogEntry(DateTime.now(), text, problem: problem));
+    if (log.length > 200) log.removeRange(200, log.length);
+    _prefs.setString('log', jsonEncode(log.map((e) => e.toJson()).toList()));
+    notifyListeners();
+  }
+
+  Future<void> clearLog() async {
+    log.clear();
+    await _prefs.remove('log');
+    notifyListeners();
+  }
+
+  Future<void> setLoggedIn(Store s, bool? value) async {
+    loggedIn[s] = value;
+    if (value == null) {
+      await _prefs.remove('loggedIn_${s.name}');
+    } else {
+      await _prefs.setString('loggedIn_${s.name}', '$value');
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshLoginStates() async {
+    for (final s in Store.values) {
+      final state = await readLoginState(s);
+      // A failed read leaves the last known state alone (loginState.ts).
+      if (state != null) await setLoggedIn(s, state);
+    }
+  }
+
+  /// Lists the current and upcoming free games of the stores turned on.
+  Future<void> refreshGames() async {
+    if (refreshing) return;
+    refreshing = true;
+    notifyListeners();
+    final client = http.Client();
+    final found = <FreeGame>[];
+    try {
+      if (claimEpic) {
+        var epic = <FreeGame>[];
+        try {
+          epic = await fetchEpicFreeGames(client);
+        } catch (e) {
+          addLog('Could not list Epic\'s free games: $e', problem: true);
+        }
+        if (claimEpicAndroid) {
+          try {
+            epic = mergeEpicGames(epic, await fetchEpicAndroidGiveaways());
+          } catch (e) {
+            addLog('Could not read Epic\'s Android giveaway: $e', problem: true);
+          }
+        }
+        found.addAll(epic);
+      }
+      if (claimSteam) {
+        try {
+          final steam = await fetchSteamFreeGames(client);
+          final owned = steam.isEmpty ? null : await fetchSteamOwnedApps();
+          for (final g in steam) {
+            final id = steamAppId(g.link);
+            if (owned != null && id != null && owned.contains(id)) {
+              g.claimed = true;
+              claimedKeys.add(g.key);
+            }
+          }
+          found.addAll(steam);
+        } catch (e) {
+          addLog('Could not list Steam\'s free games: $e', problem: true);
+        }
+      }
+      for (final g in found) {
+        if (claimedKeys.contains(g.key)) g.claimed = true;
+      }
+      games = found;
+      lastChecked = DateTime.now();
+      await _prefs.setString('games', jsonEncode(games.map((g) => g.toJson()).toList()));
+      await _prefs.setString('lastChecked', lastChecked!.toIso8601String());
+      await _prefs.setStringList('claimedKeys', claimedKeys.toList());
+    } finally {
+      client.close();
+      refreshing = false;
+      notifyListeners();
+    }
+  }
+
+  /// What a claim run should open: free now, not known to be owned, its store
+  /// turned on and not known to be signed out.
+  List<FreeGame> claimQueue() => games
+      .where((g) => !g.future && !g.claimed && isEnabled(g.store) && loggedIn[g.store] != false)
+      .where((g) => !g.android || claimEpicAndroid)
+      .toList();
+
+  Future<void> markClaimed(FreeGame game) async {
+    game.claimed = true;
+    claimedKeys.add(game.key);
+    await _prefs.setStringList('claimedKeys', claimedKeys.toList());
+    await _prefs.setString('games', jsonEncode(games.map((g) => g.toJson()).toList()));
+    notifyListeners();
+  }
+}

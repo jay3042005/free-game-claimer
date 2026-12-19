@@ -1,0 +1,14 @@
+{"data":{"Catalog":{"searchStore":{"elements":[
+ {"title":"Cardpocalypse Standard Edition","description":"A card game","productSlug":"cardpocalypse/home",
+  "catalogNs":{"mappings":[{"pageSlug":"cardpocalypse","pageType":"productHome"}]},
+  "categories":[{"path":"freegames"},{"path":"games"}],
+  "keyImages":[{"type":"Thumbnail","url":"https://cdn1.epicgames.com/thumb.jpg"},{"type":"OfferImageWide","url":"https://cdn1.epicgames.com/wide.jpg"}],
+  "price":{"totalPrice":{"discountPrice":0,"originalPrice":1999}},
+  "promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-12-18T16:00:00.000Z","endDate":"2026-12-25T16:00:00.000Z","discountSetting":{"discountType":"PERCENTAGE","discountPercentage":0}}]}],"upcomingPromotionalOffers":[]}},
+ {"title":"Breathedge","productSlug":"breathedge","offerMappings":[{"pageSlug":"breathedge-abc"}],
+  "price":{"totalPrice":{"discountPrice":2499}},
+  "promotions":{"promotionalOffers":[],"upcomingPromotionalOffers":[{"promotionalOffers":[{"startDate":"2026-12-25T16:00:00.000Z","endDate":"2027-01-01T16:00:00.000Z","discountSetting":{"discountPercentage":0}}]}]}},
+ {"title":"Ghostrunner 2","price":{"totalPrice":{"discountPrice":3999}},
+  "promotions":{"upcomingPromotionalOffers":[{"promotionalOffers":[{"discountSetting":{"discountPercentage":20}}]}]}},
+ {"title":"Mystery Game","productSlug":null,"price":{"totalPrice":{"discountPrice":0}},"promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-12-18T16:00:00.000Z","endDate":"2026-12-25T16:00:00.000Z","discountSetting":{"discountPercentage":0}}]}]}}
+]}}}}
