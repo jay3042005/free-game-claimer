@@ -4,6 +4,7 @@
 'use strict';
 
 const { fmtDate, line } = require('./notify');
+const { STATUS_TEXT } = require('./steam-claim');
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const STORE = { epic: 'Epic Games', steam: 'Steam' };
@@ -32,6 +33,27 @@ function section(title, games, empty) {
   return `<section><h2>${esc(title)}</h2>${games.length ? `<div class="grid">${games.map(card).join('')}</div>` : `<p class="empty">${esc(empty)}</p>`}</section>`;
 }
 
+const SESSION_TEXT = {
+  expired: 'The Steam session has run out. Paste a new steamLoginSecure value into STEAM_LOGIN_SECURE in Homedroid and redeploy.',
+  'signed-out': 'Steam no longer accepts the saved session. Paste a new steamLoginSecure value into STEAM_LOGIN_SECURE in Homedroid and redeploy.',
+  invalid: "STEAM_LOGIN_SECURE doesn't look like a steamLoginSecure value. Copy it again from your browser.",
+};
+
+function steamClaimSection(sc) {
+  if (!sc || !sc.session || sc.session.status === 'off') {
+    return '<section><h2>Steam auto-claim</h2><p class="empty">Off. Set STEAM_LOGIN_SECURE in Homedroid to turn it on.</p></section>';
+  }
+  const s = sc.session;
+  const head = s.status === 'ok'
+    ? `<p class="sub">On${s.expiresAt ? `. The Steam session is good until ${esc(fmtDate(s.expiresAt))}` : ''}.</p>`
+    : `<div class="err">${esc(SESSION_TEXT[s.status] || s.message || s.status)}</div>`;
+  const rows = Object.values(sc.games).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 20);
+  const list = rows.length
+    ? `<ul>${rows.map((r) => `<li>${esc(fmtDate(r.at))}: <a href="${esc(safeUrl(r.link))}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a>: ${esc(STATUS_TEXT[r.status] || r.status)}${r.detail && r.status !== 'age-check' ? ` (${esc(r.detail)})` : ''}</li>`).join('')}</ul>`
+    : '<p class="empty">No free Steam games to claim yet.</p>';
+  return `<section><h2>Steam auto-claim</h2>${head}${list}</section>`;
+}
+
 function renderPage(state, info) {
   const now = state.current.filter((g) => !g.future);
   const next = state.current.filter((g) => g.future);
@@ -58,9 +80,10 @@ form{display:inline}button{font:inherit;padding:6px 12px;border-radius:8px;borde
 ${errors.map(([s, e]) => `<div class="err">${esc(STORE[s] || s)} couldn't be checked at ${esc(fmtDate(e.at))}: ${esc(e.message)}. Its last list is shown.</div>`).join('')}
 ${section('Free to keep now', now, 'Nothing free right now.')}
 ${section('Coming free on Epic', next, "Epic hasn't announced the next free game yet.")}
+${steamClaimSection(state.steamClaim)}
 <section><h2>Recently found</h2>${recent.length ? `<ul>${recent.map((e) => `<li>${esc(fmtDate(e.at))}: <a href="${esc(safeUrl(e.game.link))}" target="_blank" rel="noopener noreferrer">${esc(line(e))}</a></li>`).join('')}</ul>` : '<p class="empty">Nothing new since the checker started.</p>'}</section>
 <footer><form method="post" action="api/check"><button type="submit">Check now</button></form>
-· <a href="api/games">JSON</a> · <a href="feed.xml">RSS</a> · Checks the stores' public listings only. Claim in the Free Game Claimer app.</footer>
+· <a href="api/games">JSON</a> · <a href="feed.xml">RSS</a> · Checks the stores' public listings. Claim Epic games in the Free Game Claimer app.</footer>
 </main></body></html>`;
 }
 

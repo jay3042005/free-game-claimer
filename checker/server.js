@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless free-games checker: checks Epic's and Steam's public free-game listings on a
 // schedule, remembers what it has seen, and shows (and optionally notifies) the new ones.
-// It never signs in and never claims anything.
+// With STEAM_LOGIN_SECURE set, it also adds each free-to-keep Steam game to that Steam
+// account (steam-claim.js). Otherwise it never signs in and never claims anything.
 
 'use strict';
 
@@ -12,6 +13,7 @@ const path = require('path');
 const { fetchEpic, fetchSteam } = require('./stores');
 const { loadState, saveState, applyCheck, nextCheckDelay } = require('./checker');
 const { notify } = require('./notify');
+const { runSteamClaims } = require('./steam-claim');
 const { renderPage, renderFeed } = require('./page');
 
 const env = process.env;
@@ -23,6 +25,8 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const STORES = (env.STORES || 'epic,steam').split(',').map((s) => s.trim()).filter((s) => s === 'epic' || s === 'steam');
 const NOTIFY_FIRST_RUN = /^(1|true|yes)$/i.test(env.NOTIFY_ON_FIRST_RUN || '');
 const MANUAL_GAP_MS = 2 * 60e3;
+// Read once; never logged, saved or shown.
+const STEAM_SESSION = STORES.includes('steam') ? env.STEAM_LOGIN_SECURE || '' : '';
 
 const fetchers = {
   epic: () => fetchEpic({ epicCountry: env.EPIC_COUNTRY }),
@@ -56,6 +60,26 @@ async function check(reason) {
     }
     const toSend = events.filter((e) => !e.firstRun || NOTIFY_FIRST_RUN);
     for (const e of events) log(`${e.firstRun ? 'first run, noted' : 'new'}: ${e.type} ${e.game.store} ${e.game.title}`);
+    try {
+      const notices = await runSteamClaims(state, { value: STEAM_SESSION });
+      const sc = state.steamClaim;
+      if (sc.session.status !== 'off') {
+        const counts = {};
+        for (const r of Object.values(sc.games)) counts[r.status] = (counts[r.status] || 0) + 1;
+        log(`steam auto-claim: session ${sc.session.status}; ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing to claim'}`);
+      }
+      for (const n of notices) {
+        if (n.kind === 'claimed') {
+          log(`steam auto-claim: added ${n.game.title}`);
+          toSend.push({ type: 'claimed', at: new Date().toISOString(), game: n.game });
+        } else {
+          log(`steam auto-claim: ${n.message}`);
+          toSend.push({ type: 'steam-session', at: new Date().toISOString(), message: n.message, game: null });
+        }
+      }
+    } catch (err) {
+      log(`steam auto-claim failed: ${err.message}`);
+    }
     try {
       saveState(STATE_FILE, state);
     } catch (err) {
@@ -108,6 +132,7 @@ const server = http.createServer(async (req, res) => {
         free: state.current.filter((g) => !g.future),
         upcoming: state.current.filter((g) => g.future),
         errors: state.errors,
+        steamAutoClaim: state.steamClaim || { session: { status: 'off' }, games: {} },
       }, null, 2));
     }
     if (req.method === 'GET' && p === '/api/history') {
@@ -141,7 +166,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}`);
+  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}, Steam auto-claim ${STEAM_SESSION ? 'on' : 'off'}`);
   check('startup').catch((e) => log(`check crashed: ${e.stack || e}`));
 });
 

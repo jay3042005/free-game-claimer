@@ -87,3 +87,51 @@ test('serves the page, JSON, feed, and reports new games to a webhook', async (t
   assert.equal((await fetch(`${base}/nope`)).status, 404);
   assert.ok(fs.existsSync(path.join(dir, 'data', 'state.json')), out);
 });
+
+test('Steam auto-claim: claims the free game, shows it, and never shows the session', async (t) => {
+  const { fakeSession } = require('./fake-steam');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgc-srv-'));
+  const epic = path.join(dir, 'epic.json');
+  fs.copyFileSync(fx('epic.json'), epic);
+  const hooks = [];
+  const hook = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => { hooks.push({ url: req.url, body: b }); res.end('ok'); });
+  });
+  await new Promise((r) => hook.listen(0, '127.0.0.1', r));
+  const port = 19000 + Math.floor(Math.random() * 1000);
+  const value = fakeSession();
+  const secret = value.split('%7C%7C')[1];
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'mock-fetch.js'), path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: path.join(dir, 'data'), MOCK_EPIC: epic,
+      MOCK_STEAM: fx('steam.html'), MOCK_STEAM_APPS: JSON.stringify({ 2379780: 'free' }),
+      STEAM_LOGIN_SECURE: value, WEBHOOK_URL: `http://127.0.0.1:${hook.address().port}/hook`, TZ: 'Asia/Manila' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  t.after(() => { child.kill(); hook.close(); });
+
+  const base = `http://127.0.0.1:${port}`;
+  const games = await waitFor(async () => {
+    const j = await fetch(`${base}/api/games`).then((r) => r.json());
+    return j.steamAutoClaim && j.steamAutoClaim.games['steam:app/2379780'] ? j : null;
+  });
+  assert.equal(games.steamAutoClaim.session.status, 'ok');
+  assert.equal(games.steamAutoClaim.games['steam:app/2379780'].status, 'claimed');
+  assert.equal(games.steamAutoClaim.games['steam:sub/55555'].status, 'not-free');
+  const page = await fetch(`${base}/`).then((x) => x.text());
+  assert.match(page, /Steam auto-claim/);
+  assert.match(page, /Added to your Steam account/);
+  assert.match(page, /The Steam session is good until/);
+  await waitFor(() => hooks.length >= 1);
+  assert.match(JSON.parse(hooks[0].body).text, /Added to your Steam account: Rock & Roll Racer/);
+  await waitFor(() => /steam auto-claim: added/.test(out));
+  const feed = await fetch(`${base}/feed.xml`).then((x) => x.text());
+  const state = fs.readFileSync(path.join(dir, 'data', 'state.json'), 'utf8');
+  for (const [where, text] of [['log', out], ['page', page], ['json', JSON.stringify(games)], ['feed', feed], ['state', state], ['webhook', hooks.map((h) => h.body).join('')]]) {
+    assert.ok(!text.includes(secret), `session shows in the ${where}`);
+  }
+});

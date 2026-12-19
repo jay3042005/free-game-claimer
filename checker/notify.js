@@ -16,7 +16,11 @@ function fmtDate(iso) {
 }
 
 function line(e) {
+  if (e.type === 'steam-session') {
+    return `Steam auto-claim stopped: ${e.message}. Put a new steamLoginSecure value in Homedroid.`;
+  }
   const g = e.game;
+  if (e.type === 'claimed') return `Added to your Steam account: ${g.title}`;
   if (e.type === 'upcoming') {
     return `Coming free on ${STORE[g.store]}: ${g.title}${g.startDate ? ` (from ${fmtDate(g.startDate)})` : ''}`;
   }
@@ -36,16 +40,17 @@ async function notify(events, env = process.env) {
   const jobs = [];
   if (env.NTFY_URL) {
     for (const e of events) {
+      const title = { upcoming: 'Free game coming', claimed: 'Steam game added', 'steam-session': 'Steam auto-claim stopped' }[e.type] || 'New free game';
       jobs.push(['ntfy', post(env.NTFY_URL, line(e), {
-        Title: e.type === 'upcoming' ? 'Free game coming' : 'New free game',
-        Tags: 'video_game',
-        Click: e.game.link,
-        ...(e.game.img ? { Attach: e.game.img } : {}),
+        Title: title,
+        Tags: e.type === 'steam-session' ? 'warning' : 'video_game',
+        ...(e.game && e.game.link ? { Click: e.game.link } : {}),
+        ...(e.game && e.game.img ? { Attach: e.game.img } : {}),
       })]);
     }
   }
   if (env.DISCORD_WEBHOOK_URL) {
-    const content = events.map((e) => `${line(e)}\n<${e.game.link}>`).join('\n').slice(0, 1900);
+    const content = events.map((e) => (e.game && e.game.link ? `${line(e)}\n<${e.game.link}>` : line(e))).join('\n').slice(0, 1900);
     jobs.push(['discord', post(env.DISCORD_WEBHOOK_URL, JSON.stringify({ content }), { 'Content-Type': 'application/json' })]);
   }
   if (env.WEBHOOK_URL) {

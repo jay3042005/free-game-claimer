@@ -2,8 +2,10 @@
 
 A small server that checks Epic Games' and Steam's public free-game listings on a schedule,
 remembers what it has already seen, and tells you when a new free-to-keep game shows up.
-It is the server half of Free Game Claimer: it never signs in to a store and never claims
-anything. Claim in the Android app.
+It is the server half of Free Game Claimer. On its own it never signs in to a store and never
+claims anything. With a Steam session saved in Homedroid (see [Steam auto-claim](#steam-auto-claim)),
+it also adds each free-to-keep Steam game to your Steam account. Epic games are claimed in the
+Android app.
 
 Plain Node.js (18 or newer) with no dependencies, so it runs on Homedroid's Alpine as is.
 
@@ -53,15 +55,73 @@ All optional.
 | `WEBHOOK_URL` | none | Any URL that takes a JSON POST: `{"text": "...", "events": [...]}` |
 | `NOTIFY_ON_FIRST_RUN` | off | Set to `1` to also announce the games found on the first check |
 | `PUBLIC_URL` | none | The checker's own address, used as the RSS feed's link |
+| `STEAM_LOGIN_SECURE` | none | Your Steam session, to turn on Steam auto-claim (below). Off when empty |
 
 Nothing is sent anywhere unless you set one of the notification variables. With ntfy, pick a
 long, hard-to-guess topic name, since anyone who knows a topic on ntfy.sh can read it.
+
+## Steam auto-claim
+
+Off unless `STEAM_LOGIN_SECURE` is set. When it's on, after every check the checker opens each
+free-to-keep Steam game's store page as you and presses Steam's own **Add to Account** for it,
+the same way the Android app does. Then it reads your Steam library to confirm the game is there.
+
+What it will and won't do:
+
+- It only sends a buy option that Steam shows at **-100%** and whose form posts to Steam's
+  free-license address (`store.steampowered.com/freelicense/...`). That address only adds free
+  licenses. It never opens a cart or a checkout, so it can't buy anything.
+- Games Steam lists at a price of their own, packages and bundles, and games behind Steam's age
+  check are skipped and shown on the page. Claim those in the app.
+- A game is tried at most 3 times if Steam doesn't answer; a game that's already in your library
+  is left alone.
+- The session goes only to `store.steampowered.com`. It is never written to the log, the status
+  page, the JSON, the RSS feed, notifications or `state.json`.
+
+The status page has a **Steam auto-claim** section with when the session runs out and what
+happened to each game. If you set a notification variable, you also get a message for each
+game added, and one when the session stops working.
+
+### Get your Steam session value
+
+Do this on a computer, in the browser you use for Steam (it's hard to reach cookies on a phone).
+
+1. Go to `https://store.steampowered.com` and sign in, if you aren't already.
+2. Open the developer tools: **F12**, or **Ctrl+Shift+I** (**Cmd+Option+I** on a Mac).
+3. Chrome or Edge: open the **Application** tab, then **Storage > Cookies >
+   https://store.steampowered.com**. Firefox: open the **Storage** tab, then **Cookies >
+   https://store.steampowered.com**.
+4. Click the row named **steamLoginSecure** and copy its whole **Value**. It starts with your
+   17-digit Steam ID, then `%7C%7C`, then a long token.
+5. Close the developer tools. Don't press **Sign out** on Steam in that browser, because that ends
+   this session too. Closing the tab or the browser is fine.
+
+### Put it in Homedroid
+
+1. In Homedroid, open **Deployments**, then the checker's deployment (for example `free-games`).
+2. Under **Environment variables**, add `STEAM_LOGIN_SECURE` with the value you copied.
+3. Save and redeploy. The status page then shows **Steam auto-claim: On** and when the session
+   runs out.
+
+Paste the value only into Homedroid: anyone who has it is signed in to your Steam account and could
+spend your Steam Wallet. If you think it leaked, open Steam > **Account details > Manage Steam
+Guard > Deauthorize all other devices**, which ends every session, this one included.
+
+### When the session runs out
+
+Steam sessions don't last forever: the page shows the date from the session itself, and Steam can
+also end one early (when you sign out, change your password or deauthorize devices). When that
+happens, auto-claim stops by itself, the page shows a red note, and a notification goes out once
+if you set one up. Nothing else breaks: the checker keeps listing free games. Copy a new value
+the same way and replace `STEAM_LOGIN_SECURE` in Homedroid, then redeploy.
+
+To turn auto-claim off, delete `STEAM_LOGIN_SECURE` (or leave it empty) and redeploy.
 
 ## Run it
 
 ```sh
 npm start          # or: node checker/server.js
-npm test           # parser, state and server tests, with the stores mocked
+npm test           # parser, state, claim and server tests, with the stores mocked
 ```
 
 ## Deploy on Homedroid
@@ -90,5 +150,5 @@ GitHub fine-grained token with read-only access to this one repo into the URL:
 the token out of the deployment's files, but it is saved in Homedroid's settings on the phone.
 
 To reach it from outside your network, add a name for it on Homedroid's **Domains** page
-(like your other `prozygent.me` apps). The page shows only public store data; the Check now
-button is limited to once every 2 minutes.
+(like your other `prozygent.me` apps). The page shows public store data, plus the names of the
+Steam games auto-claim added when it's on; the Check now button is limited to once every 2 minutes.

@@ -6,7 +6,8 @@ Two parts in one repo:
   and claims their free games. Described below.
 - **[The headless checker](checker/README.md)** (`checker/`, plain Node.js): runs on a
   server such as Homedroid, checks Epic's and Steam's public free-game listings on a schedule
-  and tells you when a new free game shows up. It never signs in or claims.
+  and tells you when a new free game shows up. With a Steam session saved in its settings, it
+  can also add each free Steam game to your account by itself (Steam auto-claim, off by default).
 
 ## The Android app
 
