@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless free-games checker: checks Epic's and Steam's public free-game listings on a
 // schedule, remembers what it has seen, and shows (and optionally notifies) the new ones.
-// With STEAM_LOGIN_SECURE set, it also adds each free-to-keep Steam game to that Steam
-// account (steam-claim.js). Otherwise it never signs in and never claims anything.
+// With a Steam session (STEAM_LOGIN_SECURE, or sent by the Free Game Claimer app to
+// POST /api/steam-session with CLAIMER_APP_KEY), it also adds each free-to-keep Steam game
+// to that account (steam-claim.js). Otherwise it never signs in and never claims anything.
 
 'use strict';
 
@@ -13,7 +14,8 @@ const path = require('path');
 const { fetchEpic, fetchSteam } = require('./stores');
 const { loadState, saveState, applyCheck, nextCheckDelay } = require('./checker');
 const { notify } = require('./notify');
-const { runSteamClaims } = require('./steam-claim');
+const { runSteamClaims, readSession } = require('./steam-claim');
+const { loadReceived, saveReceived, forgetReceived, pickSession, keyMatches, lockout, MIN_KEY } = require('./session-store');
 const { renderPage, renderFeed } = require('./page');
 
 const env = process.env;
@@ -25,8 +27,14 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const STORES = (env.STORES || 'epic,steam').split(',').map((s) => s.trim()).filter((s) => s === 'epic' || s === 'steam');
 const NOTIFY_FIRST_RUN = /^(1|true|yes)$/i.test(env.NOTIFY_ON_FIRST_RUN || '');
 const MANUAL_GAP_MS = 2 * 60e3;
-// Read once; never logged, saved or shown.
-const STEAM_SESSION = STORES.includes('steam') ? env.STEAM_LOGIN_SECURE || '' : '';
+// Never logged or shown. The app's copy is kept in DATA_DIR/steam-session.json (mode 600).
+const STEAM_ENV_SESSION = env.STEAM_LOGIN_SECURE || '';
+const APP_KEY = env.CLAIMER_APP_KEY || '';
+const keyLock = lockout();
+function steamSession() {
+  if (!STORES.includes('steam')) return { value: '', source: null };
+  return pickSession(STEAM_ENV_SESSION, loadReceived(DATA_DIR));
+}
 
 const fetchers = {
   epic: () => fetchEpic({ epicCountry: env.EPIC_COUNTRY }),
@@ -61,7 +69,8 @@ async function check(reason) {
     const toSend = events.filter((e) => !e.firstRun || NOTIFY_FIRST_RUN);
     for (const e of events) log(`${e.firstRun ? 'first run, noted' : 'new'}: ${e.type} ${e.game.store} ${e.game.title}`);
     try {
-      const notices = await runSteamClaims(state, { value: STEAM_SESSION });
+      const chosen = steamSession();
+      const notices = await runSteamClaims(state, { value: chosen.value, source: chosen.source, receivedAt: chosen.receivedAt });
       const sc = state.steamClaim;
       if (sc.session.status !== 'off') {
         const counts = {};
@@ -116,6 +125,72 @@ function send(res, status, type, body, extra = {}) {
   res.end(body);
 }
 
+function readBody(req, limit = 8192) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const parts = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('too big'), { status: 413 }));
+        req.destroy();
+      } else parts.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+const json = (res, status, obj) => send(res, status, 'application/json', JSON.stringify(obj));
+
+/** POST (save) or DELETE (forget) the Steam session the app sends. Needs CLAIMER_APP_KEY. */
+async function steamSessionEndpoint(req, res) {
+  const ok = keyMatches(APP_KEY, req.headers.authorization);
+  if (ok === 'off') {
+    req.resume();
+    return json(res, 404, { error: 'The app can\'t send sessions here: set CLAIMER_APP_KEY in Homedroid first' });
+  }
+  if (keyLock.locked()) {
+    req.resume();
+    return json(res, 429, { error: 'Too many wrong keys. Try again in 15 minutes' });
+  }
+  if (!ok) {
+    req.resume();
+    keyLock.fail();
+    log('steam session: a request with a wrong app key was turned away');
+    return json(res, 401, { error: 'Wrong app key' });
+  }
+  if (req.method === 'DELETE') {
+    req.resume();
+    const had = forgetReceived(DATA_DIR);
+    log(`steam session: the app asked to forget its session${had ? '' : ' (there was none)'}`);
+    setImmediate(() => check('session removed').catch((e) => log(`check crashed: ${e.stack || e}`)));
+    return json(res, 200, { ok: true, removed: had, stillOnFromSetting: !!STEAM_ENV_SESSION.trim() });
+  }
+  let value;
+  try {
+    const body = JSON.parse(await readBody(req));
+    value = body && typeof body.steamLoginSecure === 'string' ? body.steamLoginSecure : '';
+  } catch (err) {
+    return json(res, err.status || 400, { error: 'Send JSON: {"steamLoginSecure": "..."}' });
+  }
+  const s = readSession(value);
+  if (s.off || s.error) return json(res, 400, { error: 'That isn\'t a steamLoginSecure value' });
+  if (s.expiresAt && Date.parse(s.expiresAt) <= Date.now() + 60e3) {
+    return json(res, 400, { error: 'That Steam session has already run out. Sign in to Steam in the app again' });
+  }
+  try {
+    saveReceived(DATA_DIR, s.cookie);
+  } catch (err) {
+    log(`steam session: couldn't save it: ${err.message}`);
+    return json(res, 500, { error: 'The checker couldn\'t save it' });
+  }
+  log(`steam session: received from the app${s.expiresAt ? `, good until ${s.expiresAt}` : ''}`);
+  if (!STORES.includes('steam')) return json(res, 200, { ok: true, expiresAt: s.expiresAt, autoClaim: 'off: STORES leaves out steam' });
+  setImmediate(() => check('session received').catch((e) => log(`check crashed: ${e.stack || e}`)));
+  return json(res, 200, { ok: true, expiresAt: s.expiresAt, autoClaim: 'on' });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -141,6 +216,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/feed.xml') {
       return send(res, 200, 'application/rss+xml; charset=utf-8', renderFeed(state, env.PUBLIC_URL));
     }
+    if ((req.method === 'POST' || req.method === 'DELETE') && p === '/api/steam-session') {
+      return await steamSessionEndpoint(req, res);
+    }
     if (req.method === 'GET' && p === '/healthz') {
       return send(res, 200, 'application/json', JSON.stringify({ ok: true, lastCheck: state.lastCheck }));
     }
@@ -165,8 +243,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+if (APP_KEY && APP_KEY.length < MIN_KEY) console.log(`CLAIMER_APP_KEY is shorter than ${MIN_KEY} characters, so the app can't send sessions`);
+
 server.listen(PORT, HOST, () => {
-  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}, Steam auto-claim ${STEAM_SESSION ? 'on' : 'off'}`);
+  log(`free-game-checker on http://${HOST}:${PORT}, checking ${STORES.join(' + ')} every ${INTERVAL_MIN} min, data in ${STATE_FILE}, Steam auto-claim ${steamSession().value ? 'on' : 'off'}, app sessions ${APP_KEY.length >= MIN_KEY ? 'accepted' : 'off'}`);
   check('startup').catch((e) => log(`check crashed: ${e.stack || e}`));
 });
 

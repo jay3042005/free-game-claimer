@@ -33,19 +33,20 @@ function section(title, games, empty) {
   return `<section><h2>${esc(title)}</h2>${games.length ? `<div class="grid">${games.map(card).join('')}</div>` : `<p class="empty">${esc(empty)}</p>`}</section>`;
 }
 
+const RENEW = 'In the Free Game Claimer app, sign in to Steam again and tap Send to Homedroid, or paste a new steamLoginSecure value into STEAM_LOGIN_SECURE in Homedroid.';
 const SESSION_TEXT = {
-  expired: 'The Steam session has run out. Paste a new steamLoginSecure value into STEAM_LOGIN_SECURE in Homedroid and redeploy.',
-  'signed-out': 'Steam no longer accepts the saved session. Paste a new steamLoginSecure value into STEAM_LOGIN_SECURE in Homedroid and redeploy.',
-  invalid: "STEAM_LOGIN_SECURE doesn't look like a steamLoginSecure value. Copy it again from your browser.",
+  expired: `The Steam session has run out. ${RENEW}`,
+  'signed-out': `Steam no longer accepts the saved session. ${RENEW}`,
+  invalid: "The saved Steam session doesn't look like a steamLoginSecure value. Copy it again.",
 };
 
 function steamClaimSection(sc) {
   if (!sc || !sc.session || sc.session.status === 'off') {
-    return '<section><h2>Steam auto-claim</h2><p class="empty">Off. Set STEAM_LOGIN_SECURE in Homedroid to turn it on.</p></section>';
+    return '<section><h2>Steam auto-claim</h2><p class="empty">Off. Send your Steam session from the Free Game Claimer app, or set STEAM_LOGIN_SECURE in Homedroid, to turn it on.</p></section>';
   }
   const s = sc.session;
   const head = s.status === 'ok'
-    ? `<p class="sub">On${s.expiresAt ? `. The Steam session is good until ${esc(fmtDate(s.expiresAt))}` : ''}.</p>`
+    ? `<p class="sub">On, with the session ${s.source === 'app' ? `sent from the app${s.receivedAt ? ` ${esc(fmtDate(s.receivedAt))}` : ''}` : 'from the STEAM_LOGIN_SECURE setting'}${s.expiresAt ? `. The Steam session is good until ${esc(fmtDate(s.expiresAt))}` : ''}.</p>`
     : `<div class="err">${esc(SESSION_TEXT[s.status] || s.message || s.status)}</div>`;
   const rows = Object.values(sc.games).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 20);
   const list = rows.length

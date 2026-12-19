@@ -6,8 +6,9 @@ Two parts in one repo:
   and claims their free games. Described below.
 - **[The headless checker](checker/README.md)** (`checker/`, plain Node.js): runs on a
   server such as Homedroid, checks Epic's and Steam's public free-game listings on a schedule
-  and tells you when a new free game shows up. With a Steam session saved in its settings, it
-  can also add each free Steam game to your account by itself (Steam auto-claim, off by default).
+  and tells you when a new free game shows up. With a Steam session, it can also add each free
+  Steam game to your account by itself (Steam auto-claim, off by default). The app can send it
+  that session with one tap.
 
 ## The Android app
 
@@ -35,6 +36,11 @@ own phone, and is not published to any app store.
   age check or Cloudflare's check shows, the app says so and waits up to
   10 minutes for you to pass it on screen.
 - Optional: claim each time the app opens.
+- **Copy session** (Steam and Epic): copies the store's session after a warning, and clears the
+  clipboard after a minute. Whoever has it is signed in as you.
+- **Send Steam session to Homedroid**: posts the Steam session to the
+  [checker](checker/README.md#send-it-from-the-android-app-easier), protected by the key in
+  its `CLAIMER_APP_KEY` setting, so the checker can claim free Steam games by itself.
 - Log of what happened, kept on the phone.
 
 ### Ported from the extension

@@ -56,6 +56,7 @@ All optional.
 | `NOTIFY_ON_FIRST_RUN` | off | Set to `1` to also announce the games found on the first check |
 | `PUBLIC_URL` | none | The checker's own address, used as the RSS feed's link |
 | `STEAM_LOGIN_SECURE` | none | Your Steam session, to turn on Steam auto-claim (below). Off when empty |
+| `CLAIMER_APP_KEY` | none | A long secret the Android app uses to send its Steam session here (below). Off when empty |
 
 Nothing is sent anywhere unless you set one of the notification variables. With ntfy, pick a
 long, hard-to-guess topic name, since anyone who knows a topic on ntfy.sh can read it.
@@ -82,7 +83,36 @@ The status page has a **Steam auto-claim** section with when the session runs ou
 happened to each game. If you set a notification variable, you also get a message for each
 game added, and one when the session stops working.
 
-### Get your Steam session value
+There are two ways to give the checker your Steam session. The easier one is the Android app's
+**Send to Homedroid** button. The other is copying it by hand into `STEAM_LOGIN_SECURE`. If both
+are there, the checker uses whichever runs out later.
+
+### Send it from the Android app (easier)
+
+1. In Homedroid, add an environment variable `CLAIMER_APP_KEY` to the checker's deployment.
+   Make the value a long random secret, at least 16 characters (a password manager's generator
+   works; 32 or more is better). Save and redeploy.
+2. In the app, sign in to Steam on the **Stores** tab if you haven't.
+3. On the **Steam auto-claim on Homedroid** card, tap **Set up**. Enter the checker's address
+   (your tunnel's `https://...` address, or `http://<phone-ip>:8790` on your home Wi-Fi) and the
+   same key you put in `CLAIMER_APP_KEY`.
+4. Tap **Send Steam session**. The checker saves it in its data folder (readable only by the
+   checker), runs a check straight away and the status page shows **sent from the app**.
+5. Optional: turn on **Send it again when it changes**, so the app sends the new session
+   whenever you open it after signing in to Steam again.
+
+**Remove from Homedroid** deletes the saved session from the checker. Plain `http://` is only
+allowed to home-network addresses; anywhere else the app needs `https://`. The address the app
+posts to is `POST /api/steam-session` with `Authorization: Bearer <key>`; `DELETE` on the same
+path removes it. Without `CLAIMER_APP_KEY` that address doesn't exist, and after 5 wrong keys it
+stops answering for 15 minutes. Anyone who knows the key can give the checker a Steam session,
+so keep it secret like a password.
+
+The app only sends the Steam session. Its **Copy session** button for Epic copies Epic's
+session too, but the checker doesn't use it: Epic shows a captcha for claims made from a server,
+so Epic claiming stays in the app.
+
+### Or get your Steam session value by hand
 
 Do this on a computer, in the browser you use for Steam (it's hard to reach cookies on a phone).
 
@@ -96,7 +126,7 @@ Do this on a computer, in the browser you use for Steam (it's hard to reach cook
 5. Close the developer tools. Don't press **Sign out** on Steam in that browser, because that ends
    this session too. Closing the tab or the browser is fine.
 
-### Put it in Homedroid
+### Put it in Homedroid by hand
 
 1. In Homedroid, open **Deployments**, then the checker's deployment (for example `free-games`).
 2. Under **Environment variables**, add `STEAM_LOGIN_SECURE` with the value you copied.
@@ -112,8 +142,9 @@ Guard > Deauthorize all other devices**, which ends every session, this one incl
 Steam sessions don't last forever: the page shows the date from the session itself, and Steam can
 also end one early (when you sign out, change your password or deauthorize devices). When that
 happens, auto-claim stops by itself, the page shows a red note, and a notification goes out once
-if you set one up. Nothing else breaks: the checker keeps listing free games. Copy a new value
-the same way and replace `STEAM_LOGIN_SECURE` in Homedroid, then redeploy.
+if you set one up. Nothing else breaks: the checker keeps listing free games. Sign in to Steam
+again in the app and tap **Send Steam session**, or copy a new value the same way and replace
+`STEAM_LOGIN_SECURE` in Homedroid, then redeploy.
 
 To turn auto-claim off, delete `STEAM_LOGIN_SECURE` (or leave it empty) and redeploy.
 

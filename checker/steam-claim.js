@@ -241,11 +241,12 @@ async function runSteamClaims(state, opts = {}) {
   const session = readSession(opts.value);
   const prev = sc.session.status;
   const setSession = (status, message, extra = {}) => {
-    sc.session = { status, at, message, ...extra };
+    sc.session = { status, at, message, ...origin, ...extra };
     if (status !== prev && (status === 'expired' || status === 'signed-out' || status === 'invalid')) {
       notices.push({ kind: 'session', status, message });
     }
   };
+  const origin = { source: opts.source || 'setting', ...(opts.receivedAt ? { receivedAt: opts.receivedAt } : {}) };
   if (session.off) {
     sc.session = { status: 'off' };
     return notices;
@@ -255,7 +256,7 @@ async function runSteamClaims(state, opts = {}) {
     return notices;
   }
   if (session.expiresAt && Date.parse(session.expiresAt) <= now.getTime() + 60e3) {
-    setSession('expired', 'The Steam session in STEAM_LOGIN_SECURE has run out', { expiresAt: session.expiresAt });
+    setSession('expired', 'The saved Steam session has run out', { expiresAt: session.expiresAt });
     return notices;
   }
 
@@ -296,7 +297,7 @@ async function runSteamClaims(state, opts = {}) {
       r = { status: 'error', detail: err.name === 'TimeoutError' ? 'Steam took too long to answer' : 'Steam could not be reached' };
     }
     if (r.signedOut) {
-      setSession('signed-out', 'Steam no longer accepts the session in STEAM_LOGIN_SECURE', { expiresAt: session.expiresAt });
+      setSession('signed-out', 'Steam no longer accepts the saved session', { expiresAt: session.expiresAt });
       break;
     }
     record(g, r.status, r.detail, { tried: r.status === 'sent' || r.status === 'error', subId: r.subId });

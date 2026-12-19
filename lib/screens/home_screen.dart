@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/free_game.dart';
 import '../services/app_state.dart';
+import '../services/homedroid.dart';
 import '../services/web_session.dart';
 import 'claim_screen.dart';
 import 'sign_in_screen.dart';
@@ -41,6 +43,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _startup() async {
     await app.refreshLoginStates();
+    if (app.sendSteamOnOpen && app.homedroidSet && app.loggedIn[Store.steam] == true) {
+      await app.sendSteamToHomedroid(onlyIfChanged: true);
+    }
     await app.refreshGames();
     if (app.claimOnOpen && mounted) await _claimNow(auto: true);
   }
@@ -76,6 +81,161 @@ class _HomeScreenState extends State<HomeScreen> {
       false => '${s.label} still shows you signed out. Try the sign-in again, or Start sign-in over from its menu.',
       null => 'Couldn\'t check ${s.label}\'s sign-in just now',
     }, problem: state != true);
+  }
+
+  void _say(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Copies a store's session after a warning, and clears it from the
+  /// clipboard a minute later if it is still there.
+  Future<void> _copySession(Store s) async {
+    final session = s == Store.steam ? await readSteamSession() : await readEpicSession();
+    if (!mounted) return;
+    if (session == null) return _say('Sign in to ${s.label} in this app first.');
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Copy your ${s.label} session?'),
+        content: Text([
+          'Anyone who has this is signed in to your ${s.label} account'
+              '${s == Store.steam ? ' and can spend your Steam Wallet' : ''}. '
+              'Paste it only into your own Homedroid settings, never into a chat or a website.',
+          if (s == Store.steam) 'It\'s the steamLoginSecure value: paste it into STEAM_LOGIN_SECURE in Homedroid.',
+          if (s == Store.epic)
+            'The checker on Homedroid doesn\'t use an Epic session: Epic games are claimed in this app, '
+                'because Epic\'s checkout often shows a captcha that a server can\'t answer.',
+          'It\'s cleared from your clipboard after 60 seconds.',
+        ].join('\n\n')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Copy')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    await Clipboard.setData(ClipboardData(text: session));
+    _say('${s.label} session copied. It\'s cleared from the clipboard in 60 seconds.');
+    Future.delayed(const Duration(seconds: 60), () async {
+      try {
+        final now = await Clipboard.getData(Clipboard.kTextPlain);
+        if (now?.text == session) await Clipboard.setData(const ClipboardData(text: ''));
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _sendSteam() async {
+    final r = await app.sendSteamToHomedroid();
+    _say(r.ok && r.expiresAt != null ? '${r.message}. Good until ${_time(r.expiresAt!)}.' : r.message);
+  }
+
+  Future<void> _editHomedroid() async {
+    final address = TextEditingController(text: app.homedroidAddress);
+    final key = TextEditingController(text: app.homedroidKey);
+    var hide = true;
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Homedroid checker'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: address,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Checker address',
+                    hintText: 'free-games.example.com or 192.168.1.20:8790',
+                    helperText: 'https, or your home Wi-Fi address',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: key,
+                  obscureText: hide,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'App key',
+                    helperText: 'The same as CLAIMER_APP_KEY in Homedroid',
+                    suffixIcon: IconButton(
+                      icon: Icon(hide ? Icons.visibility : Icons.visibility_off),
+                      onPressed: () => setLocal(() => hide = !hide),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (save != true) return;
+    if (address.text.trim().isNotEmpty) {
+      try {
+        checkerBase(address.text);
+      } on FormatException catch (e) {
+        return _say(e.message);
+      }
+    }
+    await app.setHomedroid(address.text, key.text);
+    _say('Saved.');
+  }
+
+  Widget _homedroidCard(BuildContext context) {
+    final signedIn = app.loggedIn[Store.steam] == true;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Steam auto-claim on Homedroid', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              app.homedroidSet
+                  ? 'Checker: ${app.homedroidAddress}${app.steamSentAt != null ? '\nSteam session sent ${_time(app.steamSentAt!)}' : ''}'
+                  : 'Send your Steam session from this app to the free-games checker, so it can add free Steam games '
+                      'while your phone is off. Set CLAIMER_APP_KEY in Homedroid first, then type the address and key here.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Send it again when it changes'),
+              subtitle: const Text('When the app opens and Steam has given you a new session'),
+              value: app.sendSteamOnOpen,
+              onChanged: app.homedroidSet ? (v) => app.setSetting('sendSteamOnOpen', v) : null,
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                FilledButton.tonal(
+                  onPressed: app.homedroidSet && signedIn && !app.sending ? _sendSteam : null,
+                  child: Text(app.sending ? 'Sending...' : 'Send Steam session'),
+                ),
+                TextButton(onPressed: _editHomedroid, child: Text(app.homedroidSet ? 'Change' : 'Set up')),
+                if (app.homedroidSet && app.steamSentAt != null)
+                  TextButton(
+                    onPressed: () async => _say((await app.removeSteamFromHomedroid()).message),
+                    child: const Text('Remove from Homedroid'),
+                  ),
+              ],
+            ),
+            if (!signedIn)
+              Text('Sign in to Steam above first.', style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _signOut(Store s) async {
@@ -190,11 +350,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   value: app.claimEpicAndroid,
                   onChanged: app.claimEpic ? (v) => app.setSetting('claimEpicAndroid', v) : null,
                 ),
-              Row(
+              Wrap(
+                spacing: 8,
                 children: [
                   FilledButton.tonal(onPressed: () => _signIn(s), child: Text(state == true ? 'Open store' : 'Sign in')),
-                  const SizedBox(width: 8),
                   if (state == true) TextButton(onPressed: () => _signOut(s), child: const Text('Sign out')),
+                  if (state == true) TextButton(onPressed: () => _copySession(s), child: const Text('Copy session')),
                 ],
               ),
             ],
@@ -208,6 +369,7 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         storeTile(Store.epic),
         storeTile(Store.steam),
+        _homedroidCard(context),
         Card(
           child: SwitchListTile(
             title: const Text('Claim when the app opens'),
@@ -220,7 +382,8 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: EdgeInsets.all(12),
           child: Text(
             'You sign in on each store\'s own page inside this app. The app never sees or keeps your password; '
-            'the store\'s sign-in stays in the app like it would in a browser.\n\n'
+            'the store\'s sign-in stays in the app like it would in a browser. Your Steam session leaves the app '
+            'only when you send it to your own Homedroid checker or copy it.\n\n'
             'Based on Free Game Claimer by spin311 (github.com/spin311/epic-free-games-claim), GPL-3.0.',
           ),
         ),

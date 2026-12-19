@@ -17,7 +17,7 @@ function fmtDate(iso) {
 
 function line(e) {
   if (e.type === 'steam-session') {
-    return `Steam auto-claim stopped: ${e.message}. Put a new steamLoginSecure value in Homedroid.`;
+    return `Steam auto-claim stopped: ${e.message}. Sign in to Steam in the app and tap Send to Homedroid.`;
   }
   const g = e.game;
   if (e.type === 'claimed') return `Added to your Steam account: ${g.title}`;

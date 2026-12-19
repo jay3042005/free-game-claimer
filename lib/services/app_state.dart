@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/free_game.dart';
 import '../stores/epic.dart';
 import '../stores/steam.dart';
+import 'homedroid.dart';
 import 'web_session.dart';
 
 class LogEntry {
@@ -37,6 +38,13 @@ class AppState extends ChangeNotifier {
   bool claimSteam = true;
   bool claimOnOpen = false;
 
+  /// The free-games checker on Homedroid (checker/README.md).
+  String homedroidAddress = '';
+  String homedroidKey = '';
+  bool sendSteamOnOpen = false;
+  DateTime? steamSentAt;
+  bool sending = false;
+
   /// Keys (FreeGame.key) of games a claim confirmed as on the account.
   Set<String> claimedKeys = {};
 
@@ -47,6 +55,10 @@ class AppState extends ChangeNotifier {
     claimSteam = _prefs.getBool('claimSteam') ?? true;
     claimOnOpen = _prefs.getBool('claimOnOpen') ?? false;
     claimedKeys = (_prefs.getStringList('claimedKeys') ?? []).toSet();
+    homedroidAddress = _prefs.getString('homedroidAddress') ?? '';
+    homedroidKey = _prefs.getString('homedroidKey') ?? '';
+    sendSteamOnOpen = _prefs.getBool('sendSteamOnOpen') ?? false;
+    steamSentAt = DateTime.tryParse(_prefs.getString('steamSentAt') ?? '');
     final savedGames = _prefs.getString('games');
     if (savedGames != null) {
       games = (jsonDecode(savedGames) as List).map((g) => FreeGame.fromJson(Map<String, dynamic>.from(g))).toList();
@@ -75,6 +87,8 @@ class AppState extends ChangeNotifier {
         claimSteam = value;
       case 'claimOnOpen':
         claimOnOpen = value;
+      case 'sendSteamOnOpen':
+        sendSteamOnOpen = value;
     }
     await _prefs.setBool(key, value);
     notifyListeners();
@@ -172,6 +186,58 @@ class AppState extends ChangeNotifier {
       .where((g) => !g.future && !g.claimed && isEnabled(g.store) && loggedIn[g.store] != false)
       .where((g) => !g.android || claimEpicAndroid)
       .toList();
+
+  bool get homedroidSet => homedroidAddress.trim().isNotEmpty && homedroidKey.trim().isNotEmpty;
+
+  Future<void> setHomedroid(String address, String key) async {
+    homedroidAddress = address.trim();
+    homedroidKey = key.trim();
+    await _prefs.setString('homedroidAddress', homedroidAddress);
+    await _prefs.setString('homedroidKey', homedroidKey);
+    notifyListeners();
+  }
+
+  /// Sends the app's Steam session to the checker. With [onlyIfChanged], it
+  /// is sent only when it differs from the one sent last (when the app opens).
+  Future<SendResult> sendSteamToHomedroid({bool onlyIfChanged = false}) async {
+    if (!homedroidSet) return const SendResult(false, 'Type the checker\'s address and app key first');
+    if (sending) return const SendResult(false, 'Already sending');
+    final session = await readSteamSession();
+    if (session == null) return const SendResult(false, 'Sign in to Steam in this app first');
+    final fp = fingerprint(session);
+    if (onlyIfChanged && fp == _prefs.getString('steamSentFingerprint')) {
+      return const SendResult(true, 'Homedroid already has this Steam session');
+    }
+    sending = true;
+    notifyListeners();
+    try {
+      final r = await sendSteamSession(homedroidAddress, homedroidKey, session);
+      if (r.ok) {
+        steamSentAt = DateTime.now();
+        await _prefs.setString('steamSentFingerprint', fp);
+        await _prefs.setString('steamSentAt', steamSentAt!.toIso8601String());
+      }
+      addLog(r.ok ? 'Sent your Steam session to Homedroid' : 'Couldn\'t send your Steam session to Homedroid: ${r.message}',
+          problem: !r.ok);
+      return r;
+    } finally {
+      sending = false;
+      notifyListeners();
+    }
+  }
+
+  Future<SendResult> removeSteamFromHomedroid() async {
+    if (!homedroidSet) return const SendResult(false, 'Type the checker\'s address and app key first');
+    final r = await removeSteamSession(homedroidAddress, homedroidKey);
+    if (r.ok) {
+      steamSentAt = null;
+      await _prefs.remove('steamSentFingerprint');
+      await _prefs.remove('steamSentAt');
+    }
+    addLog(r.ok ? 'Removed your Steam session from Homedroid' : 'Couldn\'t remove your Steam session from Homedroid: ${r.message}',
+        problem: !r.ok);
+    return r;
+  }
 
   Future<void> markClaimed(FreeGame game) async {
     game.claimed = true;

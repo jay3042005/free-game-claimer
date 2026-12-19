@@ -135,3 +135,82 @@ test('Steam auto-claim: claims the free game, shows it, and never shows the sess
     assert.ok(!text.includes(secret), `session shows in the ${where}`);
   }
 });
+
+test('the app sends a Steam session: key needed, saved apart, claims start, never shown', async (t) => {
+  const { fakeSession } = require('./fake-steam');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgc-srv-'));
+  const epic = path.join(dir, 'epic.json');
+  fs.copyFileSync(fx('epic.json'), epic);
+  const port = 20000 + Math.floor(Math.random() * 1000);
+  const key = 'test-pairing-key-0123456789';
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'mock-fetch.js'), path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: path.join(dir, 'data'), MOCK_EPIC: epic,
+      MOCK_STEAM: fx('steam.html'), MOCK_STEAM_APPS: JSON.stringify({ 2379780: 'free' }), CLAIMER_APP_KEY: key,
+      STEAM_LOGIN_SECURE: '', TZ: 'Asia/Manila' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  t.after(() => child.kill());
+  const base = `http://127.0.0.1:${port}`;
+  await waitFor(async () => (await fetch(`${base}/api/games`).then((r) => r.json())).checkedAt);
+  const off = await fetch(`${base}/api/games`).then((r) => r.json());
+  assert.equal(off.steamAutoClaim.session.status, 'off');
+
+  const value = fakeSession();
+  const secret = value.split('%7C%7C')[1];
+  const post = (body, k = key) => fetch(`${base}/api/steam-session`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(k ? { Authorization: `Bearer ${k}` } : {}) }, body: JSON.stringify(body),
+  });
+  assert.equal((await post({ steamLoginSecure: value }, null)).status, 401);
+  assert.equal((await post({ steamLoginSecure: value }, 'wrong-key-wrong-key')).status, 401);
+  assert.equal((await post({ steamLoginSecure: 'nope' })).status, 400);
+  assert.equal((await post({ steamLoginSecure: fakeSession(Math.floor(Date.now() / 1000) - 5) })).status, 400);
+  const ok = await post({ steamLoginSecure: `steamLoginSecure=${value}` });
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json();
+  assert.equal(okBody.autoClaim, 'on');
+  assert.ok(!JSON.stringify(okBody).includes(secret));
+
+  const games = await waitFor(async () => {
+    const j = await fetch(`${base}/api/games`).then((r) => r.json());
+    const g = j.steamAutoClaim.games['steam:app/2379780'];
+    return g && g.status === 'claimed' ? j : null;
+  });
+  assert.equal(games.steamAutoClaim.session.source, 'app');
+  const page = await fetch(`${base}/`).then((x) => x.text());
+  assert.match(page, /sent from the app/);
+  const file = path.join(dir, 'data', 'steam-session.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const state = fs.readFileSync(path.join(dir, 'data', 'state.json'), 'utf8');
+  for (const [where, text] of [['log', out], ['page', page], ['json', JSON.stringify(games)], ['state', state]]) {
+    assert.ok(!text.includes(secret), `session shows in the ${where}`);
+    assert.ok(!text.includes(key), `key shows in the ${where}`);
+  }
+
+  // Forget it from the app.
+  const del = await fetch(`${base}/api/steam-session`, { method: 'DELETE', headers: { Authorization: `Bearer ${key}` } });
+  assert.equal(del.status, 200);
+  assert.ok(!fs.existsSync(file));
+
+  // Wrong keys lock the address for a while, the right one included.
+  for (let i = 0; i < 4; i++) await post({ steamLoginSecure: value }, `bad-key-number-${i}-xxxxx`);
+  assert.equal((await post({ steamLoginSecure: value })).status, 429);
+});
+
+test('without CLAIMER_APP_KEY the app cannot send a session', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgc-srv-'));
+  const port = 21000 + Math.floor(Math.random() * 1000);
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'mock-fetch.js'), path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: path.join(dir, 'data'), MOCK_EPIC: path.join(dir, 'none'),
+      MOCK_STEAM: path.join(dir, 'none'), CLAIMER_APP_KEY: '' },
+    stdio: 'ignore',
+  });
+  t.after(() => child.kill());
+  const base = `http://127.0.0.1:${port}`;
+  await waitFor(async () => (await fetch(`${base}/healthz`)).ok);
+  const r = await fetch(`${base}/api/steam-session`, { method: 'POST', headers: { Authorization: 'Bearer anything-anything-anything' }, body: '{}' });
+  assert.equal(r.status, 404);
+  assert.ok(!fs.existsSync(path.join(dir, 'data', 'steam-session.json')));
+});
